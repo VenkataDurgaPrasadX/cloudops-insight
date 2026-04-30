@@ -1,0 +1,300 @@
+# ═══════════════════════════════════════════════════════════════
+# CloudOps Insight — Azure DevOps CI/CD Pipeline
+# 
+# PIPELINE FLOW:
+#   Stage 1 (CI)     → Install, Lint, Test, Build
+#   Stage 2 (Docker) → Build Docker image, Push to ACR
+#   Stage 3 (Deploy) → Deploy container to Azure Web App
+#
+# TRIGGERS:
+#   - Push to 'main'    → Full pipeline (CI + Docker + Deploy)
+#   - Push to 'develop' → CI only (build + test, no deploy)
+#   - Pull Request      → CI only (quality gate)
+#
+# PREREQUISITES (set in Azure DevOps → Project Settings → Service Connections):
+#   - Docker Registry SC: "acr-cloudops-insight"
+#   - Azure RM SC:        "azure-cloudops-subscription"
+#
+# PREREQUISITES (set in Azure DevOps → Pipelines → Library → Variables):
+#   - ACR_NAME:          cloudopsinsight
+#   - IMAGE_NAME:        cloudops-insight
+#   - AZURE_WEBAPP_NAME: cloudops-insight-prod
+#   - RESOURCE_GROUP:    rg-cloudops-insight
+# ═══════════════════════════════════════════════════════════════
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    exclude:
+      - README.md
+      - docs/**
+      - '*.md'
+
+pr:
+  branches:
+    include:
+      - main
+      - develop
+
+# ── Global Variables ────────────────────────────────────────────
+variables:
+  # Container Registry
+  ACR_NAME:          'cloudopsinsight'
+  IMAGE_NAME:        'cloudops-insight'
+  IMAGE_TAG:         '$(Build.BuildId)'      # unique per build
+  IMAGE_LATEST:      'latest'
+  ACR_LOGIN_SERVER:  '$(ACR_NAME).azurecr.io'
+  FULL_IMAGE_NAME:   '$(ACR_LOGIN_SERVER)/$(IMAGE_NAME)'
+
+  # Azure Web App
+  AZURE_WEBAPP_NAME: 'cloudops-insight-prod'
+  RESOURCE_GROUP:    'rg-cloudops-insight'
+
+  # Node.js
+  NODE_VERSION:      '18.x'
+
+  # Service Connection names (configure in Azure DevOps settings)
+  DOCKER_SERVICE_CONNECTION: 'acr-cloudops-insight'
+  AZURE_SERVICE_CONNECTION:  'azure-cloudops-subscription'
+
+# ── Pool ────────────────────────────────────────────────────────
+pool:
+  vmImage: 'ubuntu-latest'
+
+# ════════════════════════════════════════════════════════════════
+# STAGE 1: Continuous Integration
+# ════════════════════════════════════════════════════════════════
+stages:
+- stage: CI
+  displayName: '⚙ CI — Build & Test'
+  jobs:
+  - job: BuildAndTest
+    displayName: 'Install → Lint → Test → Build'
+    steps:
+
+    # Step 1: Setup Node.js
+    - task: NodeTool@0
+      displayName: 'Setup Node.js $(NODE_VERSION)'
+      inputs:
+        versionSpec: '$(NODE_VERSION)'
+
+    # Step 2: Install dependencies (cached)
+    - task: Cache@2
+      displayName: 'Cache npm packages'
+      inputs:
+        key: 'npm | "$(Agent.OS)" | package-lock.json'
+        restoreKeys: |
+          npm | "$(Agent.OS)"
+        path: $(npm_config_cache)
+
+    - script: npm ci
+      displayName: 'npm ci — Install dependencies'
+
+    # Step 3: Lint
+    - script: npm run lint
+      displayName: 'ESLint — Static code analysis'
+      continueOnError: false
+
+    # Step 4: Unit Tests with coverage
+    - script: |
+        npm test -- --coverage --watchAll=false --ci --reporters=default --reporters=jest-junit
+      displayName: 'Jest — Unit tests with coverage'
+      env:
+        CI: true
+
+    # Step 5: Publish test results
+    - task: PublishTestResults@2
+      displayName: 'Publish test results'
+      condition: always()
+      inputs:
+        testResultsFormat: 'JUnit'
+        testResultsFiles: '**/junit.xml'
+        failTaskOnFailedTests: true
+
+    # Step 6: Publish code coverage
+    - task: PublishCodeCoverageResults@1
+      displayName: 'Publish code coverage'
+      condition: always()
+      inputs:
+        codeCoverageTool: 'Cobertura'
+        summaryFileLocation: '$(System.DefaultWorkingDirectory)/coverage/cobertura-coverage.xml'
+
+    # Step 7: Production build
+    - script: npm run build
+      displayName: 'Vite — Production build'
+
+    # Step 8: Archive dist/ as pipeline artifact
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish build artifact'
+      inputs:
+        targetPath: '$(System.DefaultWorkingDirectory)/dist'
+        artifact: 'webapp-dist'
+        publishLocation: 'pipeline'
+
+# ════════════════════════════════════════════════════════════════
+# STAGE 2: Docker Build & Push to ACR
+# Runs only on main branch (not PRs)
+# ════════════════════════════════════════════════════════════════
+- stage: Docker
+  displayName: '◈ Docker — Build & Push'
+  dependsOn: CI
+  condition: |
+    and(
+      succeeded(),
+      eq(variables['Build.SourceBranch'], 'refs/heads/main')
+    )
+  jobs:
+  - job: DockerBuildPush
+    displayName: 'Build image → Push to ACR'
+    steps:
+
+    # Step 1: Login to Azure Container Registry
+    - task: Docker@2
+      displayName: 'ACR Login'
+      inputs:
+        command: 'login'
+        containerRegistry: '$(DOCKER_SERVICE_CONNECTION)'
+
+    # Step 2: Build Docker image (multi-stage)
+    - task: Docker@2
+      displayName: 'Docker build — multi-stage'
+      inputs:
+        command: 'build'
+        containerRegistry: '$(DOCKER_SERVICE_CONNECTION)'
+        repository: '$(IMAGE_NAME)'
+        dockerfile: '$(Build.SourcesDirectory)/Dockerfile'
+        buildContext: '$(Build.SourcesDirectory)'
+        tags: |
+          $(IMAGE_TAG)
+          $(IMAGE_LATEST)
+        arguments: '--no-cache --label "build.number=$(Build.BuildId)" --label "git.commit=$(Build.SourceVersion)"'
+
+    # Step 3: Security scan (Trivy)
+    - script: |
+        docker run --rm \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          aquasec/trivy:latest image \
+          --exit-code 0 \
+          --severity HIGH,CRITICAL \
+          --format table \
+          $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)
+      displayName: 'Trivy — Security vulnerability scan'
+      continueOnError: true    # Don't block deployment for now
+
+    # Step 4: Push both tags to ACR
+    - task: Docker@2
+      displayName: 'Push image → ACR (versioned + latest)'
+      inputs:
+        command: 'push'
+        containerRegistry: '$(DOCKER_SERVICE_CONNECTION)'
+        repository: '$(IMAGE_NAME)'
+        tags: |
+          $(IMAGE_TAG)
+          $(IMAGE_LATEST)
+
+    # Step 5: Log image details
+    - script: |
+        echo "╔══════════════════════════════════════╗"
+        echo "  Docker Image Pushed Successfully"
+        echo "  Registry: $(ACR_LOGIN_SERVER)"
+        echo "  Image:    $(IMAGE_NAME)"
+        echo "  Tag:      $(IMAGE_TAG)"
+        echo "  Latest:   $(IMAGE_LATEST)"
+        echo "  Build:    #$(Build.BuildId)"
+        echo "  Commit:   $(Build.SourceVersion)"
+        echo "╚══════════════════════════════════════╝"
+      displayName: 'Image push summary'
+
+# ════════════════════════════════════════════════════════════════
+# STAGE 3: Deploy to Azure Web App
+# Rolling deployment — zero downtime
+# ════════════════════════════════════════════════════════════════
+- stage: Deploy
+  displayName: '⬡ Deploy → Azure Web App'
+  dependsOn: Docker
+  condition: |
+    and(
+      succeeded(),
+      eq(variables['Build.SourceBranch'], 'refs/heads/main')
+    )
+  jobs:
+  - deployment: DeployToProduction
+    displayName: 'Deploy to Production'
+    environment: 'production'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          # Step 1: Deploy container to Azure Web App
+          - task: AzureWebAppContainer@1
+            displayName: 'Azure Web App — Deploy container'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              appName: '$(AZURE_WEBAPP_NAME)'
+              containers: '$(FULL_IMAGE_NAME):$(IMAGE_TAG)'
+
+          # Step 2: Health check after deployment
+          - task: AzureCLI@2
+            displayName: 'Health check — Verify deployment'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                echo "Waiting 30s for container to start..."
+                sleep 30
+
+                APP_URL="https://$(AZURE_WEBAPP_NAME).azurewebsites.net/health"
+                echo "Health check URL: $APP_URL"
+
+                for i in {1..5}; do
+                  HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$APP_URL")
+                  echo "Attempt $i: HTTP $HTTP_STATUS"
+
+                  if [ "$HTTP_STATUS" = "200" ]; then
+                    echo "✓ Health check PASSED — App is live!"
+                    exit 0
+                  fi
+
+                  sleep 15
+                done
+
+                echo "✗ Health check FAILED after 5 attempts"
+                exit 1
+
+          # Step 3: Print deployment summary
+          - script: |
+              echo "═══════════════════════════════════════"
+              echo "  DEPLOYMENT SUCCESSFUL"
+              echo "  App: $(AZURE_WEBAPP_NAME)"
+              echo "  URL: https://$(AZURE_WEBAPP_NAME).azurewebsites.net"
+              echo "  Image: $(FULL_IMAGE_NAME):$(IMAGE_TAG)"
+              echo "  Build: #$(Build.BuildId)"
+              echo "  Time: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              echo "═══════════════════════════════════════"
+            displayName: 'Deployment summary'
+
+  # Optional: Rollback job (manual trigger)
+  - job: RollbackOnFailure
+    displayName: 'Rollback (if deploy failed)'
+    dependsOn: DeployToProduction
+    condition: failed()
+    steps:
+    - task: AzureCLI@2
+      displayName: 'Rollback to previous image'
+      inputs:
+        azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+        scriptType: 'bash'
+        scriptLocation: 'inlineScript'
+        inlineScript: |
+          PREV_TAG=$(($(Build.BuildId) - 1))
+          echo "Rolling back to image tag: $PREV_TAG"
+          az webapp config container set \
+            --name $(AZURE_WEBAPP_NAME) \
+            --resource-group $(RESOURCE_GROUP) \
+            --docker-custom-image-name $(FULL_IMAGE_NAME):$PREV_TAG
+          echo "Rollback complete."

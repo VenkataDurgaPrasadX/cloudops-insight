@@ -1,0 +1,133 @@
+/* ═══════════════════════════════════════════
+   CloudOps Insight – Global Design System
+   ═══════════════════════════════════════════ */
+
+@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=DM+Sans:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+  /* ── Backgrounds ── */
+  --bg-base:       #080c14;
+  --bg-surface:    #0d1117;
+  --bg-elevated:   #161b22;
+  --bg-card:       #1a2130;
+  --bg-hover:      #1f2937;
+
+  /* ── Borders ── */
+  --border-dim:    rgba(48, 54, 61, 0.8);
+  --border-mid:    rgba(56, 68, 83, 0.9);
+  --border-bright: rgba(88, 166, 255, 0.3);
+
+  /* ── Accent Colors ── */
+  --cyan:          #00d4ff;
+  --cyan-dim:      rgba(0, 212, 255, 0.12);
+  --cyan-glow:     rgba(0, 212, 255, 0.25);
+  --green:         #3fb950;
+  --green-dim:     rgba(63, 185, 80, 0.12);
+  --red:           #f85149;
+  --red-dim:       rgba(248, 81, 73, 0.12);
+  --amber:         #e3b341;
+  --amber-dim:     rgba(227, 179, 65, 0.12);
+  --blue:          #2f81f7;
+  --blue-dim:      rgba(47, 129, 247, 0.12);
+  --purple:        #a371f7;
+  --purple-dim:    rgba(163, 113, 247, 0.12);
+
+  /* ── Text ── */
+  --text-primary:    #e6edf3;
+  --text-secondary:  #8b949e;
+  --text-tertiary:   #484f58;
+  --text-accent:     #00d4ff;
+
+  /* ── Typography ── */
+  --font-display: 'Chakra Petch', monospace;
+  --font-body:    'DM Sans', sans-serif;
+  --font-mono:    'JetBrains Mono', monospace;
+
+  /* ── Spacing ── */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+
+  /* ── Animation ── */
+  --transition: 0.2s ease;
+  --transition-slow: 0.4s ease;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  font-size: 16px;
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-body);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  min-height: 100vh;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+/* Scrollbar Styling */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: var(--bg-surface); }
+::-webkit-scrollbar-thumb { background: var(--border-mid); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); }
+
+/* Selection */
+::selection { background: var(--cyan-dim); color: var(--cyan); }
+
+/* Utility Classes */
+.font-display { font-family: var(--font-display); }
+.font-mono    { font-family: var(--font-mono); }
+
+/* Animated gradient border utility */
+@keyframes borderPulse {
+  0%, 100% { border-color: var(--border-dim); }
+  50%       { border-color: var(--border-bright); }
+}
+
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(16px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.4; }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes scanline {
+  0%   { transform: translateY(-100%); }
+  100% { transform: translateY(100vh); }
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0; }
+}
+
+/* Grid noise background */
+.grid-bg {
+  background-image:
+    linear-gradient(rgba(0, 212, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 212, 255, 0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
